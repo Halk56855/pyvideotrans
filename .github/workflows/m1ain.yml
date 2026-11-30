@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: 'Direct video URL (leave empty if using a file in the repo)'
+        description: 'Video URL (YouTube, social media, or direct .mp4 link)'
         required: false
         type: string
       repo_video_path:
@@ -34,16 +34,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg on Windows
+      - name: Install FFmpeg and yt-dlp on Windows
         shell: pwsh
         run: |
           winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements
-          $ffmpegBin = Get-ChildItem -Path "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages" -Filter "ffmpeg.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DirectoryName
-          if ($ffmpegBin) {
-            "FFMPEG_DIR=$ffmpegBin" | Out-File -FilePath $env:GITHUB_ENV -Append
-            "$ffmpegBin" | Out-File -FilePath $env:GITHUB_PATH -Append
-          }
+          winget install --id yt-dlp.yt-dlp -e --silent --accept-package-agreements --accept-source-agreements
+          
+          $wingetPkgs = "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages"
+          $ffmpegBin = Get-ChildItem -Path $wingetPkgs -Filter "ffmpeg.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DirectoryName
+          $ytdlpBin = Get-ChildItem -Path $wingetPkgs -Filter "yt-dlp.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DirectoryName
+          
+          if ($ffmpegBin) { "$ffmpegBin" | Out-File -FilePath $env:GITHUB_PATH -Append }
+          if ($ytdlpBin) { "$ytdlpBin" | Out-File -FilePath $env:GITHUB_PATH -Append }
+
+      - name: Verify FFmpeg & yt-dlp
+        shell: pwsh
+        run: |
           ffmpeg -version
+          ffprobe -version
+          yt-dlp --version
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
@@ -55,7 +64,7 @@ jobs:
           Set-Location pyvideotrans_app
           uv sync
 
-      - name: Prepare input video (from URL or repo file)
+      - name: Prepare and validate input video
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path work_input, work_output | Out-Null
@@ -63,8 +72,11 @@ jobs:
           $repoPath = "${{ inputs.repo_video_path }}"
 
           if (-not [string]::IsNullOrWhiteSpace($url)) {
-            Write-Host "Downloading video from URL..."
-            Invoke-WebRequest -Uri $url -OutFile "work_input\source.mp4" -UseBasicParsing
+            Write-Host "Downloading video using yt-dlp..."
+            yt-dlp -f "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best" `
+              --merge-output-format mp4 `
+              -o "work_input\source.mp4" `
+              "$url"
           }
           elseif (-not [string]::IsNullOrWhiteSpace($repoPath)) {
             Write-Host "Copying video from repository..."
@@ -80,13 +92,21 @@ jobs:
             exit 1
           }
 
+          Write-Host "Validating video file with ffprobe..."
+          ffprobe -v error -show_format -show_streams "work_input\source.mp4"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Downloaded file is not a valid video (possibly HTML or blocked link)."
+            exit 1
+          }
+
       - name: Run CLI dubbing pipeline
         shell: pwsh
         working-directory: pyvideotrans_app
         run: |
+          $absInput = (Resolve-Path "..\work_input\source.mp4").Path
           uv run cli.py `
             --task vtv `
-            --name "..\work_input\source.mp4" `
+            --name "$absInput" `
             --source_language_code "${{ inputs.source_lang }}" `
             --target_language_code "${{ inputs.target_lang }}" `
             --voice_role "${{ inputs.voice_role }}"
@@ -94,7 +114,7 @@ jobs:
       - name: Collect output files
         shell: pwsh
         run: |
-          Get-ChildItem -Path "pyvideotrans_app", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 |
+          Get-ChildItem -Path "pyvideotrans_app\output", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -notlike "*\work_input\source.mp4" } |
             ForEach-Object { Copy-Item $_.FullName -Destination "work_output\" -Force }
           Get-ChildItem "work_output" | Format-Table Name, Length
