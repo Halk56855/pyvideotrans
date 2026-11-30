@@ -1,0 +1,107 @@
+name: Dub Video with pyVideoTrans (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: 'Direct video URL (leave empty if using a file in the repo)'
+        required: false
+        type: string
+      repo_video_path:
+        description: 'Video path inside repo (e.g., samples/input.mp4)'
+        required: false
+        type: string
+      source_lang:
+        description: 'Source language code (e.g., en, zh-cn, ar)'
+        required: true
+        default: 'en'
+        type: string
+      target_lang:
+        description: 'Target language code (e.g., ar, en)'
+        required: true
+        default: 'ar'
+        type: string
+      voice_role:
+        description: 'TTS voice role (e.g., ar-SA-HamedNeural or en-US-GuyNeural)'
+        required: true
+        default: 'ar-SA-HamedNeural'
+        type: string
+
+jobs:
+  dubbing-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg on Windows
+        shell: pwsh
+        run: |
+          winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements
+          $ffmpegBin = Get-ChildItem -Path "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages" -Filter "ffmpeg.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DirectoryName
+          if ($ffmpegBin) {
+            "FFMPEG_DIR=$ffmpegBin" | Out-File -FilePath $env:GITHUB_ENV -Append
+            "$ffmpegBin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
+          ffmpeg -version
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Clone and setup pyVideoTrans
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/jianchang512/pyvideotrans.git pyvideotrans_app
+          Set-Location pyvideotrans_app
+          uv sync
+
+      - name: Prepare input video (from URL or repo file)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path work_input, work_output | Out-Null
+          $url = "${{ inputs.video_url }}"
+          $repoPath = "${{ inputs.repo_video_path }}"
+
+          if (-not [string]::IsNullOrWhiteSpace($url)) {
+            Write-Host "Downloading video from URL..."
+            Invoke-WebRequest -Uri $url -OutFile "work_input\source.mp4" -UseBasicParsing
+          }
+          elseif (-not [string]::IsNullOrWhiteSpace($repoPath)) {
+            Write-Host "Copying video from repository..."
+            Copy-Item -Path $repoPath -Destination "work_input\source.mp4" -Force
+          }
+          else {
+            Write-Error "Provide either video_url or repo_video_path."
+            exit 1
+          }
+
+          if (-not (Test-Path "work_input\source.mp4")) {
+            Write-Error "source.mp4 was not created."
+            exit 1
+          }
+
+      - name: Run CLI dubbing pipeline
+        shell: pwsh
+        working-directory: pyvideotrans_app
+        run: |
+          uv run cli.py `
+            --task vtv `
+            --name "..\work_input\source.mp4" `
+            --source_language_code "${{ inputs.source_lang }}" `
+            --target_language_code "${{ inputs.target_lang }}" `
+            --voice_role "${{ inputs.voice_role }}"
+
+      - name: Collect output files
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path "pyvideotrans_app", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 |
+            Where-Object { $_.FullName -notlike "*\work_input\source.mp4" } |
+            ForEach-Object { Copy-Item $_.FullName -Destination "work_output\" -Force }
+          Get-ChildItem "work_output" | Format-Table Name, Length
+
+      - name: Upload dubbed video artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dubbed-video-output-windows
+          path: work_output/
+          if-no-files-found: warn
