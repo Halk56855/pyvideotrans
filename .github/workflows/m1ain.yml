@@ -89,6 +89,8 @@ jobs:
           $cookieFile = "work_input\cookies.txt"
           $hasCookies = -not [string]::IsNullOrWhiteSpace($env:YT_COOKIES)
 
+          Write-Host "YT_COOKIES present: $hasCookies"
+
           switch ($quality) {
             "1080p" { $formatSelector = "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b" }
             "720p"  { $formatSelector = "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b" }
@@ -96,7 +98,8 @@ jobs:
           }
 
           if ($hasCookies) {
-            Set-Content -Path $cookieFile -Value $env:YT_COOKIES -NoNewline -Encoding UTF8
+            $normalizedCookies = ($env:YT_COOKIES -replace "`r`n", "`n") -replace "`r", "`n"
+            [System.IO.File]::WriteAllText((Join-Path (Get-Location) $cookieFile), $normalizedCookies, [System.Text.UTF8Encoding]::new($false))
           }
 
           try {
