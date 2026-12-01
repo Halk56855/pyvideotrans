@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: 'Video URL (YouTube, Release asset URL, social media, or direct .mp4 link)'
+        description: 'Optional video URL (Release asset or direct .mp4 link)'
         required: false
         type: string
       repo_video_path:
-        description: 'Video path inside repo (e.g., samples/input.mp4)'
+        description: 'Optional video path inside repo (e.g., samples/input.mp4)'
         required: false
         type: string
       video_quality:
@@ -43,16 +43,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg, yt-dlp, Deno, and Node.js on Windows
+      - name: Install FFmpeg and yt-dlp on Windows
         shell: pwsh
         run: |
           winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements
           winget install --id yt-dlp.yt-dlp -e --silent --accept-package-agreements --accept-source-agreements
-          winget install --id DenoLand.Deno -e --silent --accept-package-agreements --accept-source-agreements
-          winget install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements
 
           $wingetPkgs = "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages"
-          foreach ($exe in @("ffmpeg.exe", "yt-dlp.exe", "deno.exe", "node.exe", "npm.cmd")) {
+          foreach ($exe in @("ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe")) {
             $binDir = Get-ChildItem -Path $wingetPkgs -Filter $exe -Recurse -ErrorAction SilentlyContinue |
               Select-Object -First 1 -ExpandProperty DirectoryName
             if ($binDir) {
@@ -66,8 +64,6 @@ jobs:
           ffmpeg -version
           ffprobe -version
           yt-dlp --version
-          deno --version
-          node -v
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
@@ -78,28 +74,6 @@ jobs:
           git clone --depth 1 https://github.com/jianchang512/pyvideotrans.git pyvideotrans_app
           Set-Location pyvideotrans_app
           uv sync
-
-      - name: Setup bgutil-ytdlp-pot-provider (optional PO Token helper)
-        shell: pwsh
-        run: |
-          try {
-            git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git bgutil_provider
-            if (Test-Path "bgutil_provider\plugin") {
-              $ytPluginDir = Join-Path $env:APPDATA "yt-dlp\plugins"
-              New-Item -ItemType Directory -Force -Path $ytPluginDir | Out-Null
-              Copy-Item -Path "bgutil_provider\plugin\*" -Destination $ytPluginDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
-            if (Test-Path "bgutil_provider\server\package.json") {
-              Push-Location "bgutil_provider\server"
-              npm ci --omit=dev --silent
-              Start-Process -FilePath "node" -ArgumentList "build/main.js" -PassThru -WindowStyle Hidden
-              Pop-Location
-              Start-Sleep -Seconds 3
-            }
-          }
-          catch {
-            Write-Host "bgutil-ytdlp-pot-provider optional setup skipped: $_"
-          }
 
       - name: Prepare and validate input video
         shell: pwsh
@@ -112,8 +86,6 @@ jobs:
           $quality = "${{ inputs.video_quality }}"
           $cookieFile = "work_input\cookies.txt"
           $hasCookies = -not [string]::IsNullOrWhiteSpace($env:YT_COOKIES)
-
-          Write-Host "YT_COOKIES present: $hasCookies"
 
           switch ($quality) {
             "1080p" { $formatSelector = "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b" }
@@ -150,8 +122,12 @@ jobs:
               Copy-Item -Path $repoPath -Destination "work_input\source.mp4" -Force
             }
             else {
-              Write-Error "Provide either video_url or repo_video_path."
-              exit 1
+              Write-Host "No URL or repo video provided; generating a local test MP4 via FFmpeg..."
+              ffmpeg -y -f lavfi -i testsrc=duration=8:size=1280x720:rate=30 -f lavfi -i sine=frequency=1000:duration=8 -c:v libx264 -pix_fmt yuv420p -c:a aac "work_input\source.mp4"
+              if ($LASTEXITCODE -ne 0) {
+                Write-Error "FFmpeg failed to generate test video."
+                exit 1
+              }
             }
           }
           finally {
@@ -165,10 +141,10 @@ jobs:
             exit 1
           }
 
-          Write-Host "Validating video file and resolution with ffprobe..."
+          Write-Host "Validating video file with ffprobe..."
           ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -show_entries format=duration,size -of default=nw=1 "work_input\source.mp4"
           if ($LASTEXITCODE -ne 0) {
-            Write-Error "Downloaded file is not a valid video."
+            Write-Error "Input file is not a valid video."
             exit 1
           }
 
