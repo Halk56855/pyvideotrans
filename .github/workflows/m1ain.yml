@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: 'Video URL (YouTube, social media, or direct .mp4 link)'
+        description: 'Video URL (YouTube, Release asset URL, social media, or direct .mp4 link)'
         required: false
         type: string
       repo_video_path:
@@ -43,15 +43,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg, yt-dlp, and Deno on Windows
+      - name: Install FFmpeg, yt-dlp, Deno, and Node.js on Windows
         shell: pwsh
         run: |
           winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements
           winget install --id yt-dlp.yt-dlp -e --silent --accept-package-agreements --accept-source-agreements
           winget install --id DenoLand.Deno -e --silent --accept-package-agreements --accept-source-agreements
+          winget install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements
 
           $wingetPkgs = "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages"
-          foreach ($exe in @("ffmpeg.exe", "yt-dlp.exe", "deno.exe")) {
+          foreach ($exe in @("ffmpeg.exe", "yt-dlp.exe", "deno.exe", "node.exe", "npm.cmd")) {
             $binDir = Get-ChildItem -Path $wingetPkgs -Filter $exe -Recurse -ErrorAction SilentlyContinue |
               Select-Object -First 1 -ExpandProperty DirectoryName
             if ($binDir) {
@@ -66,6 +67,7 @@ jobs:
           ffprobe -version
           yt-dlp --version
           deno --version
+          node -v
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
@@ -76,6 +78,28 @@ jobs:
           git clone --depth 1 https://github.com/jianchang512/pyvideotrans.git pyvideotrans_app
           Set-Location pyvideotrans_app
           uv sync
+
+      - name: Setup bgutil-ytdlp-pot-provider (optional PO Token helper)
+        shell: pwsh
+        run: |
+          try {
+            git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git bgutil_provider
+            if (Test-Path "bgutil_provider\plugin") {
+              $ytPluginDir = Join-Path $env:APPDATA "yt-dlp\plugins"
+              New-Item -ItemType Directory -Force -Path $ytPluginDir | Out-Null
+              Copy-Item -Path "bgutil_provider\plugin\*" -Destination $ytPluginDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path "bgutil_provider\server\package.json") {
+              Push-Location "bgutil_provider\server"
+              npm ci --omit=dev --silent
+              Start-Process -FilePath "node" -ArgumentList "build/main.js" -PassThru -WindowStyle Hidden
+              Pop-Location
+              Start-Sleep -Seconds 3
+            }
+          }
+          catch {
+            Write-Host "bgutil-ytdlp-pot-provider optional setup skipped: $_"
+          }
 
       - name: Prepare and validate input video
         shell: pwsh
