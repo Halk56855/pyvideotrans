@@ -1,4 +1,4 @@
-name: Dub Video with pyVideoTrans (Windows)
+name: Dub Video with Voice Cloning (pyVideoTrans)
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         required: false
         type: string
       source_lang:
-        description: 'Source language code (e.g., en, zh-cn, ar)'
+        description: 'Source language code (e.g., en, zh-cn, ar, ja)'
         required: true
         default: 'en'
         type: string
@@ -26,11 +26,37 @@ on:
         required: true
         default: '1'
         type: string
-      voice_role:
-        description: 'TTS voice role (e.g., ar-SA-HamedNeural or en-US-GuyNeural)'
+      tts_provider:
+        description: 'Voice Cloning TTS index (2 = OmniVoice, 4 = Qwen3-TTS, 7 = ChatterBox, 9 = Higgs-audio-v3)'
         required: true
-        default: 'ar-SA-HamedNeural'
+        default: '2'
+        type: choice
+        options:
+          - '2'
+          - '4'
+          - '7'
+          - '9'
+      voice_role:
+        description: 'Use "clone" to preserve original character voices'
+        required: true
+        default: 'clone'
         type: string
+      keep_bgm:
+        description: 'Keep background music & sound effects (separate vocals from BGM)'
+        required: true
+        default: true
+        type: boolean
+      subtitle_type:
+        description: 'Subtitles (0=None, 1=Hard, 2=Soft, 3=Hard Dual, 4=Soft Dual)'
+        required: true
+        default: '0'
+        type: choice
+        options:
+          - '0'
+          - '1'
+          - '2'
+          - '3'
+          - '4'
 
 jobs:
   dubbing-windows:
@@ -125,7 +151,7 @@ jobs:
             exit 1
           }
 
-      - name: Run CLI dubbing pipeline
+      - name: Run CLI voice-cloning dubbing pipeline
         shell: pwsh
         working-directory: pyvideotrans_app
         env:
@@ -135,15 +161,26 @@ jobs:
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $absInput = (Resolve-Path "..\work_input\source.mp4").Path
           $absOutDir = (Resolve-Path "..\work_output").Path
-          uv run cli.py `
-            --task vtv `
-            --name "$absInput" `
-            --output-dir "$absOutDir" `
-            --source_language_code "${{ inputs.source_lang }}" `
-            --target_language_code "${{ inputs.target_lang }}" `
-            --translate_type "${{ inputs.translate_provider }}" `
-            --tts_type 0 `
-            --voice_role "${{ inputs.voice_role }}"
+
+          $cliArgs = @(
+            "run", "cli.py",
+            "--task", "vtv",
+            "--name", "$absInput",
+            "--output-dir", "$absOutDir",
+            "--source_language_code", "${{ inputs.source_lang }}",
+            "--target_language_code", "${{ inputs.target_lang }}",
+            "--translate_type", "${{ inputs.translate_provider }}",
+            "--tts_type", "${{ inputs.tts_provider }}",
+            "--voice_role", "${{ inputs.voice_role }}",
+            "--subtitle_type", "${{ inputs.subtitle_type }}",
+            "--voice_autorate"
+          )
+
+          if ("${{ inputs.keep_bgm }}" -eq "true") {
+            $cliArgs += "--is_separate"
+          }
+
+          & uv @cliArgs
 
       - name: Collect output files
         shell: pwsh
