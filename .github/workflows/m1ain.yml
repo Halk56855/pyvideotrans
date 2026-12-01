@@ -124,12 +124,15 @@ jobs:
         shell: pwsh
         working-directory: pyvideotrans_app
         run: |
+          uv run cli.py --help
           $absInput = (Resolve-Path "..\work_input\source.mp4").Path
           uv run cli.py `
             --task vtv `
             --name "$absInput" `
             --source_language_code "${{ inputs.source_lang }}" `
             --target_language_code "${{ inputs.target_lang }}" `
+            --translate_type "google" `
+            --tts_type "edgeTTS" `
             --voice_role "${{ inputs.voice_role }}"
 
       - name: Collect output files
