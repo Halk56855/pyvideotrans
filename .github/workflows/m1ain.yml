@@ -73,7 +73,7 @@ jobs:
 
           if (-not [string]::IsNullOrWhiteSpace($url)) {
             Write-Host "Downloading direct video file..."
-            Invoke-WebRequest -Uri $url -OutFile "work_input\source.mp4" -UseBasicParsing
+            Invoke-WebRequest -Uri $url -OutFile "work_input\source.mp4" -UseBasicParsing -MaximumRedirection 5
           }
           elseif (-not [string]::IsNullOrWhiteSpace($repoPath)) {
             Write-Host "Copying video from repository..."
@@ -90,6 +90,13 @@ jobs:
 
           if (-not (Test-Path "work_input\source.mp4")) {
             Write-Error "source.mp4 was not created."
+            exit 1
+          }
+
+          $fileSize = (Get-Item "work_input\source.mp4").Length
+          Write-Host "Downloaded/prepared file size: $fileSize bytes"
+          if ($fileSize -lt 10240) {
+            Write-Error "File is too small ($fileSize bytes) to be a valid MP4 video (likely HTML/error response)."
             exit 1
           }
 
