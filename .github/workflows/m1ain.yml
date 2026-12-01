@@ -124,23 +124,30 @@ jobs:
         shell: pwsh
         working-directory: pyvideotrans_app
         run: |
-          uv run cli.py --help
+          uv run cli.py --list providers
           $absInput = (Resolve-Path "..\work_input\source.mp4").Path
+          $absOutDir = (Resolve-Path "..\work_output").Path
           uv run cli.py `
             --task vtv `
             --name "$absInput" `
+            --output-dir "$absOutDir" `
             --source_language_code "${{ inputs.source_lang }}" `
             --target_language_code "${{ inputs.target_lang }}" `
-            --translate_type "google" `
-            --tts_type "edgeTTS" `
+            --translate_type 0 `
+            --tts_type 0 `
             --voice_role "${{ inputs.voice_role }}"
 
       - name: Collect output files
         shell: pwsh
         run: |
-          Get-ChildItem -Path "pyvideotrans_app\output", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 -ErrorAction SilentlyContinue |
+          Get-ChildItem -Path "work_output", "pyvideotrans_app\output", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -notlike "*\work_input\source.mp4" } |
-            ForEach-Object { Copy-Item $_.FullName -Destination "work_output\" -Force }
+            ForEach-Object {
+              $dest = Join-Path (Resolve-Path "work_output").Path $_.Name
+              if ($_.FullName -ne $dest) {
+                Copy-Item $_.FullName -Destination $dest -Force
+              }
+            }
           Get-ChildItem "work_output" | Format-Table Name, Length
 
       - name: Upload dubbed video artifact
