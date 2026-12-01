@@ -4,22 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: 'Optional direct URL (Release asset or direct .mp4 link; leave empty for auto test video)'
+        description: 'Direct video URL (.mp4 or Release asset). Leave empty to auto-generate test video'
         required: false
         type: string
       repo_video_path:
         description: 'Optional video path inside repo (e.g., samples/input.mp4)'
         required: false
         type: string
-      video_quality:
-        description: 'Video quality for downloaded URLs'
-        required: true
-        default: 'best'
-        type: choice
-        options:
-          - best
-          - 1080p
-          - 720p
       source_lang:
         description: 'Source language code (e.g., en, zh-cn, ar)'
         required: true
@@ -43,15 +34,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg, yt-dlp, and Deno on Windows
+      - name: Install FFmpeg on Windows
         shell: pwsh
         run: |
           winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements
-          winget install --id yt-dlp.yt-dlp -e --silent --accept-package-agreements --accept-source-agreements
-          winget install --id DenoLand.Deno -e --silent --accept-package-agreements --accept-source-agreements
 
           $wingetPkgs = "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages"
-          foreach ($exe in @("ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe", "deno.exe")) {
+          foreach ($exe in @("ffmpeg.exe", "ffprobe.exe")) {
             $binDir = Get-ChildItem -Path $wingetPkgs -Filter $exe -Recurse -ErrorAction SilentlyContinue |
               Select-Object -First 1 -ExpandProperty DirectoryName
             if ($binDir) {
@@ -59,13 +48,11 @@ jobs:
             }
           }
 
-      - name: Verify tools
+      - name: Verify FFmpeg and FFprobe
         shell: pwsh
         run: |
           ffmpeg -version
           ffprobe -version
-          yt-dlp --version
-          deno --version
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
@@ -79,62 +66,25 @@ jobs:
 
       - name: Prepare and validate input video
         shell: pwsh
-        env:
-          YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: |
           New-Item -ItemType Directory -Force -Path work_input, work_output | Out-Null
           $url = "${{ inputs.video_url }}"
           $repoPath = "${{ inputs.repo_video_path }}"
-          $quality = "${{ inputs.video_quality }}"
-          $cookieFile = "work_input\cookies.txt"
-          $hasCookies = -not [string]::IsNullOrWhiteSpace($env:YT_COOKIES)
 
-          switch ($quality) {
-            "1080p" { $formatSelector = "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b" }
-            "720p"  { $formatSelector = "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b" }
-            default  { $formatSelector = "bv*+ba/b" }
+          if (-not [string]::IsNullOrWhiteSpace($url)) {
+            Write-Host "Downloading direct video file..."
+            Invoke-WebRequest -Uri $url -OutFile "work_input\source.mp4" -UseBasicParsing
           }
-
-          if ($hasCookies) {
-            $normalizedCookies = ($env:YT_COOKIES -replace "`r`n", "`n") -replace "`r", "`n"
-            [System.IO.File]::WriteAllText((Join-Path (Get-Location) $cookieFile), $normalizedCookies, [System.Text.UTF8Encoding]::new($false))
+          elseif (-not [string]::IsNullOrWhiteSpace($repoPath)) {
+            Write-Host "Copying video from repository..."
+            Copy-Item -Path $repoPath -Destination "work_input\source.mp4" -Force
           }
-
-          try {
-            if (-not [string]::IsNullOrWhiteSpace($url)) {
-              Write-Host "Downloading video ($quality) using yt-dlp..."
-              $ytArgs = @(
-                "-f", $formatSelector,
-                "--merge-output-format", "mp4",
-                "-o", "work_input\source.mp4"
-              )
-              if ($hasCookies) {
-                $ytArgs += @("--cookies", $cookieFile)
-              }
-              $ytArgs += $url
-
-              & yt-dlp @ytArgs
-              if ($LASTEXITCODE -ne 0) {
-                Write-Error "yt-dlp failed to download the video."
-                exit 1
-              }
-            }
-            elseif (-not [string]::IsNullOrWhiteSpace($repoPath)) {
-              Write-Host "Copying video from repository..."
-              Copy-Item -Path $repoPath -Destination "work_input\source.mp4" -Force
-            }
-            else {
-              Write-Host "No URL or repo video provided; generating a local test MP4 via FFmpeg..."
-              ffmpeg -y -f lavfi -i testsrc=duration=8:size=1280x720:rate=30 -f lavfi -i sine=frequency=1000:duration=8 -c:v libx264 -pix_fmt yuv420p -c:a aac "work_input\source.mp4"
-              if ($LASTEXITCODE -ne 0) {
-                Write-Error "FFmpeg failed to generate test video."
-                exit 1
-              }
-            }
-          }
-          finally {
-            if (Test-Path $cookieFile) {
-              Remove-Item $cookieFile -Force -ErrorAction SilentlyContinue
+          else {
+            Write-Host "Generating local test MP4 via FFmpeg..."
+            ffmpeg -y -f lavfi -i testsrc=duration=8:size=1280x720:rate=30 -f lavfi -i sine=frequency=1000:duration=8 -c:v libx264 -pix_fmt yuv420p -c:a aac "work_input\source.mp4"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "FFmpeg failed to generate test video."
+              exit 1
             }
           }
 
