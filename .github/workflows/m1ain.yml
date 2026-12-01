@@ -72,8 +72,14 @@ jobs:
           $repoPath = "${{ inputs.repo_video_path }}"
 
           if (-not [string]::IsNullOrWhiteSpace($url)) {
-            Write-Host "Downloading direct video file..."
-            Invoke-WebRequest -Uri $url -OutFile "work_input\source.mp4" -UseBasicParsing -MaximumRedirection 5
+            Write-Host "Downloading direct video file with curl..."
+            curl.exe -L -f --retry 3 `
+              -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" `
+              -o "work_input\source.mp4" "$url"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "curl failed to download the video."
+              exit 1
+            }
           }
           elseif (-not [string]::IsNullOrWhiteSpace($repoPath)) {
             Write-Host "Copying video from repository..."
@@ -94,9 +100,16 @@ jobs:
           }
 
           $fileSize = (Get-Item "work_input\source.mp4").Length
-          Write-Host "Downloaded/prepared file size: $fileSize bytes"
+          Write-Host "Prepared file size: $fileSize bytes"
           if ($fileSize -lt 10240) {
-            Write-Error "File is too small ($fileSize bytes) to be a valid MP4 video (likely HTML/error response)."
+            Write-Error "File is too small ($fileSize bytes) to be a valid MP4 video."
+            exit 1
+          }
+
+          $headerBytes = [System.IO.File]::ReadAllBytes((Resolve-Path "work_input\source.mp4")) | Select-Object -First 64
+          $headerText = [System.Text.Encoding]::ASCII.GetString($headerBytes)
+          if ($headerText -match "<!DOCTYPE|<html|<HTML") {
+            Write-Error "The URL returned an HTML webpage instead of a raw MP4 video file."
             exit 1
           }
 
