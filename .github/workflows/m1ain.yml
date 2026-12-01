@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: 'Optional video URL (Release asset or direct .mp4 link)'
+        description: 'Optional direct URL (Release asset or direct .mp4 link; leave empty for auto test video)'
         required: false
         type: string
       repo_video_path:
@@ -43,14 +43,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg and yt-dlp on Windows
+      - name: Install FFmpeg, yt-dlp, and Deno on Windows
         shell: pwsh
         run: |
           winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements
           winget install --id yt-dlp.yt-dlp -e --silent --accept-package-agreements --accept-source-agreements
+          winget install --id DenoLand.Deno -e --silent --accept-package-agreements --accept-source-agreements
 
           $wingetPkgs = "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages"
-          foreach ($exe in @("ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe")) {
+          foreach ($exe in @("ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe", "deno.exe")) {
             $binDir = Get-ChildItem -Path $wingetPkgs -Filter $exe -Recurse -ErrorAction SilentlyContinue |
               Select-Object -First 1 -ExpandProperty DirectoryName
             if ($binDir) {
@@ -64,6 +65,7 @@ jobs:
           ffmpeg -version
           ffprobe -version
           yt-dlp --version
+          deno --version
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
