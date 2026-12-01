@@ -1,4 +1,4 @@
-name: Dub Video with Voice Cloning (pyVideoTrans)
+name: Dub Video with pyVideoTrans (Windows)
 
 on:
   workflow_dispatch:
@@ -27,25 +27,20 @@ on:
         default: '1'
         type: string
       tts_provider:
-        description: 'Voice Cloning TTS index (2 = OmniVoice, 4 = Qwen3-TTS, 7 = ChatterBox, 9 = Higgs-audio-v3)'
+        description: 'TTS provider index (0 = Edge-TTS Free, 2 = OmniVoice, 4 = Qwen3-TTS, 7 = ChatterBox)'
         required: true
-        default: '2'
-        type: choice
-        options:
-          - '2'
-          - '4'
-          - '7'
-          - '9'
-      voice_role:
-        description: 'Use "clone" to preserve original character voices'
-        required: true
-        default: 'clone'
+        default: '0'
         type: string
-      keep_bgm:
-        description: 'Keep background music & sound effects (separate vocals from BGM)'
+      voice_role:
+        description: 'Voice role (e.g., ar-SA-HamedNeural, ar-SA-ZariyahNeural, or clone)'
         required: true
-        default: true
-        type: boolean
+        default: 'ar-SA-HamedNeural'
+        type: string
+      bgm_volume:
+        description: 'Original audio/BGM mix volume (0.0 to 1.0, e.g., 0.25)'
+        required: true
+        default: '0.25'
+        type: string
       subtitle_type:
         description: 'Subtitles (0=None, 1=Hard, 2=Soft, 3=Hard Dual, 4=Soft Dual)'
         required: true
@@ -151,7 +146,7 @@ jobs:
             exit 1
           }
 
-      - name: Run CLI voice-cloning dubbing pipeline
+      - name: Run CLI dubbing pipeline
         shell: pwsh
         working-directory: pyvideotrans_app
         env:
@@ -162,38 +157,50 @@ jobs:
           $absInput = (Resolve-Path "..\work_input\source.mp4").Path
           $absOutDir = (Resolve-Path "..\work_output").Path
 
-          $cliArgs = @(
-            "run", "cli.py",
-            "--task", "vtv",
-            "--name", "$absInput",
-            "--output-dir", "$absOutDir",
-            "--source_language_code", "${{ inputs.source_lang }}",
-            "--target_language_code", "${{ inputs.target_lang }}",
-            "--translate_type", "${{ inputs.translate_provider }}",
-            "--tts_type", "${{ inputs.tts_provider }}",
-            "--voice_role", "${{ inputs.voice_role }}",
-            "--subtitle_type", "${{ inputs.subtitle_type }}",
-            "--voice_autorate"
-          )
+          uv run cli.py `
+            --task vtv `
+            --name "$absInput" `
+            --output-dir "$absOutDir" `
+            --source_language_code "${{ inputs.source_lang }}" `
+            --target_language_code "${{ inputs.target_lang }}" `
+            --translate_type "${{ inputs.translate_provider }}" `
+            --tts_type "${{ inputs.tts_provider }}" `
+            --voice_role "${{ inputs.voice_role }}" `
+            --subtitle_type "${{ inputs.subtitle_type }}" `
+            --is_separate `
+            --voice_autorate `
+            --video_autorate `
+            --align_sub_audio
 
-          if ("${{ inputs.keep_bgm }}" -eq "true") {
-            $cliArgs += "--is_separate"
-          }
-
-          & uv @cliArgs
-
-      - name: Collect output files
+      - name: Ensure BGM is mixed and collect output files
         shell: pwsh
         run: |
-          Get-ChildItem -Path "work_output", "pyvideotrans_app\output", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -notlike "*\work_input\source.mp4" } |
+          $outRoot = (Resolve-Path "work_output").Path
+          $srcVideo = (Resolve-Path "work_input\source.mp4").Path
+          $bgmVol = "${{ inputs.bgm_volume }}"
+
+          $dubbedVideo = Get-ChildItem -Path $outRoot -Recurse -File -Filter "*.mp4" |
+            Where-Object { $_.Name -notlike "*_with_bgm.mp4" } |
+            Select-Object -First 1
+
+          if ($dubbedVideo -and ([double]$bgmVol -gt 0)) {
+            $mixedPath = Join-Path $outRoot ($dubbedVideo.BaseName + "_with_bgm.mp4")
+            Write-Host "Mixing original background audio (volume=$bgmVol) into $($dubbedVideo.Name)..."
+            ffmpeg -y -i "$($dubbedVideo.FullName)" -i "$srcVideo" `
+              -filter_complex "[0:a]volume=1.0[dub];[1:a]volume=$bgmVol[bgm];[dub][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]" `
+              -map 0:v:0 -map "[aout]" -c:v copy -c:a aac -b:a 192k "$mixedPath"
+          }
+
+          Get-ChildItem -Path "pyvideotrans_app\output", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -ne $srcVideo } |
             ForEach-Object {
-              $dest = Join-Path (Resolve-Path "work_output").Path $_.Name
+              $dest = Join-Path $outRoot $_.Name
               if ($_.FullName -ne $dest) {
                 Copy-Item $_.FullName -Destination $dest -Force
               }
             }
-          Get-ChildItem "work_output" | Format-Table Name, Length
+
+          Get-ChildItem $outRoot | Format-Table Name, Length
 
       - name: Upload dubbed video artifact
         uses: actions/upload-artifact@v4
