@@ -27,14 +27,14 @@ on:
         default: '1'
         type: string
       tts_provider:
-        description: 'TTS provider index (0 = Edge-TTS Free, 2 = OmniVoice, 4 = Qwen3-TTS, 7 = ChatterBox)'
+        description: 'TTS index (0 = Edge-TTS Free, 2 = OmniVoice, 4 = Qwen3-TTS, 7 = ChatterBox)'
         required: true
-        default: '0'
+        default: '2'
         type: string
       voice_role:
-        description: 'Voice role (e.g., ar-SA-HamedNeural, ar-SA-ZariyahNeural, or clone)'
+        description: 'Voice role (use "clone" for cloning TTS, or e.g. ar-SA-HamedNeural for Edge-TTS)'
         required: true
-        default: 'ar-SA-HamedNeural'
+        default: 'clone'
         type: string
       bgm_volume:
         description: 'Original audio/BGM mix volume (0.0 to 1.0, e.g., 0.25)'
@@ -179,6 +179,15 @@ jobs:
           $srcVideo = (Resolve-Path "work_input\source.mp4").Path
           $bgmVol = "${{ inputs.bgm_volume }}"
 
+          Get-ChildItem -Path "pyvideotrans_app\output", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -ne $srcVideo } |
+            ForEach-Object {
+              $dest = Join-Path $outRoot $_.Name
+              if ($_.FullName -ne $dest) {
+                Copy-Item $_.FullName -Destination $dest -Force
+              }
+            }
+
           $dubbedVideo = Get-ChildItem -Path $outRoot -Recurse -File -Filter "*.mp4" |
             Where-Object { $_.Name -notlike "*_with_bgm.mp4" } |
             Select-Object -First 1
@@ -190,15 +199,6 @@ jobs:
               -filter_complex "[0:a]volume=1.0[dub];[1:a]volume=$bgmVol[bgm];[dub][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]" `
               -map 0:v:0 -map "[aout]" -c:v copy -c:a aac -b:a 192k "$mixedPath"
           }
-
-          Get-ChildItem -Path "pyvideotrans_app\output", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -ne $srcVideo } |
-            ForEach-Object {
-              $dest = Join-Path $outRoot $_.Name
-              if ($_.FullName -ne $dest) {
-                Copy-Item $_.FullName -Destination $dest -Force
-              }
-            }
 
           Get-ChildItem $outRoot | Format-Table Name, Length
 
