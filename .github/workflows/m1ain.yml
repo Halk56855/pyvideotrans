@@ -21,6 +21,11 @@ on:
         required: true
         default: 'ar'
         type: string
+      translate_provider:
+        description: 'Translation provider index (0 = Google Free, 1 = Microsoft Free)'
+        required: true
+        default: '1'
+        type: string
       voice_role:
         description: 'TTS voice role (e.g., ar-SA-HamedNeural or en-US-GuyNeural)'
         required: true
@@ -123,8 +128,11 @@ jobs:
       - name: Run CLI dubbing pipeline
         shell: pwsh
         working-directory: pyvideotrans_app
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: |
-          uv run cli.py --list providers
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $absInput = (Resolve-Path "..\work_input\source.mp4").Path
           $absOutDir = (Resolve-Path "..\work_output").Path
           uv run cli.py `
@@ -133,7 +141,7 @@ jobs:
             --output-dir "$absOutDir" `
             --source_language_code "${{ inputs.source_lang }}" `
             --target_language_code "${{ inputs.target_lang }}" `
-            --translate_type 0 `
+            --translate_type "${{ inputs.translate_provider }}" `
             --tts_type 0 `
             --voice_role "${{ inputs.voice_role }}"
 
