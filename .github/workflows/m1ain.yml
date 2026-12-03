@@ -1,127 +1,158 @@
-name: Pro Arabic Video & Song Dubbing
+name: Fast & Accurate Arabic Dubbing
 
 on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: "رابط الفيديو المباشر أو يوتيوب"
+        description: "رابط الفيديو"
         required: true
       arabic_voice:
-        description: "الصوت العربي (مثال: ar-SA-HamedNeural أو ar-EG-SalmaNeural)"
+        description: "صوت الدبلجة العربي (مثال: ar-SA-HamedNeural)"
         required: true
         default: "ar-SA-HamedNeural"
-      keep_original_songs:
-        description: "الإبقاء على الأغاني والموسيقى الأصلية مفصولة بـ Demucs (true/false)"
+      whisper_model:
+        description: "دقة وسرعة التفريغ (small = أسرع / medium = أدق)"
+        required: true
+        default: "small"
+      keep_music:
+        description: "فصل الموسيقى والأغاني بـ Demucs (true / false)"
         required: true
         default: "true"
 
 jobs:
-  dub-pipeline:
+  fast-dub:
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - name: Checkout repo
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install system packages
+      - name: Install FFmpeg & libsndfile
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg python3-pip
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libsndfile1
 
-      - name: Setup Python
+      - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
-      - name: Install AI Dubbing Stack
-        run: |
-          pip install -U pip
-          pip install yt-dlp faster-whisper edge-tts demucs deep-translator pydub soundfile torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+      - name: Cache AI model weights
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            ~/.cache/torch
+          key: dub-models-${{ runner.os }}-${{ inputs.whisper_model }}-${{ inputs.keep_music }}
 
-      - name: Download Source Video
+      - name: Install fast stack
         run: |
-          mkdir -p work/in work/out
-          yt-dlp -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b" --merge-output-format mp4 -o "work/in/source.mp4" "${{ inputs.video_url }}"
-          ffmpeg -y -i work/in/source.mp4 -vn -acodec pcm_s16le -ar 44100 -ac 2 work/in/audio.wav
-
-      - name: Separate Vocals & Songs (Demucs)
-        run: |
-          if [ "${{ inputs.keep_original_songs }}" = "true" ]; then
-            demucs -n htdemucs --two-stems=vocals work/in/audio.wav -o work/stems
-            cp work/stems/htdemucs/audio/vocals.wav work/in/vocals.wav
-            cp work/stems/htdemucs/audio/no_vocals.wav work/in/bg_music.wav
-          else
-            cp work/in/audio.wav work/in/vocals.wav
-            ffmpeg -y -f lavfi -i anullsrc=r=44100:cl=stereo -t $(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 work/in/audio.wav) work/in/bg_music.wav
+          pip install -q -U pip
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q yt-dlp faster-whisper edge-tts deep-translator pydub soundfile
+          if [ "${{ inputs.keep_music }}" = "true" ]; then
+            pip install -q demucs
           fi
 
-      - name: Transcribe, Translate & Generate Arabic Dub
+      - name: Download & extract audio
+        run: |
+          mkdir -p work/in work/chunks work/out
+          yt-dlp -q -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b" --merge-output-format mp4 \
+            -o "work/in/source.mp4" "${{ inputs.video_url }}"
+          ffmpeg -y -loglevel error -i work/in/source.mp4 -vn -acodec pcm_s16le -ar 44100 -ac 2 work/in/audio.wav
+
+      - name: Separate vocals & music if enabled
+        run: |
+          if [ "${{ inputs.keep_music }}" = "true" ]; then
+            demucs -n htdemucs --two-stems=vocals work/in/audio.wav -o work/stems
+            cp work/stems/htdemucs/audio/vocals.wav work/in/vocals.wav
+            cp work/stems/htdemucs/audio/no_vocals.wav work/in/bg.wav
+          else
+            cp work/in/audio.wav work/in/vocals.wav
+            DUR=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 work/in/audio.wav)
+            ffmpeg -y -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t "$DUR" work/in/bg.wav
+          fi
+
+      - name: Transcribe, translate & synthesize Arabic quickly
         env:
           VOICE: ${{ inputs.arabic_voice }}
+          WHISPER_SIZE: ${{ inputs.whisper_model }}
         run: |
-          cat << 'EOF' > dub.py
+          cat << 'EOF' > run_fast.py
           import os, asyncio, subprocess
+          from concurrent.futures import ThreadPoolExecutor
           from faster_whisper import WhisperModel
           from deep_translator import GoogleTranslator
           import edge_tts
           from pydub import AudioSegment
 
           voice = os.environ.get("VOICE", "ar-SA-HamedNeural")
-          model = WhisperModel("large-v3-turbo", device="cpu", compute_type="int8")
-          segments, _ = model.transcribe("work/in/vocals.wav", beam_size=5, vad_filter=True)
+          model_size = os.environ.get("WHISPER_SIZE", "small")
 
+          model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=4)
+          segments, _ = model.transcribe(
+              "work/in/vocals.wav",
+              beam_size=1,
+              best_of=1,
+              vad_filter=True,
+              vad_parameters=dict(min_silence_duration_ms=300)
+          )
+
+          seg_list = [s for s in segments if s.text.strip()]
           translator = GoogleTranslator(source="auto", target="ar")
-          bg = AudioSegment.from_wav("work/in/bg_music.wav")
-          dub_track = AudioSegment.silent(duration=len(bg), frame_rate=44100)
 
-          async def synth(text, out_mp3):
-              communicate = edge_tts.Communicate(text, voice)
-              await communicate.save(out_mp3)
+          def translate_item(idx_seg):
+              idx, seg = idx_seg
+              return idx, seg.start, seg.end, translator.translate(seg.text.strip())
+
+          with ThreadPoolExecutor(max_workers=8) as ex:
+              translated = list(ex.map(translate_item, enumerate(seg_list)))
+
+          async def synth_one(idx, start_s, end_s, ar_text):
+              mp3_file = f"work/chunks/{idx}.mp3"
+              wav_file = f"work/chunks/{idx}.wav"
+              await edge_tts.Communicate(ar_text, voice).save(mp3_file)
+              subprocess.run(
+                  ["ffmpeg", "-y", "-loglevel", "error", "-i", mp3_file, "-ar", "44100", "-ac", "2", wav_file],
+                  check=True
+              )
+              clip = AudioSegment.from_wav(wav_file)
+              target_ms = max(int((end_s - start_s) * 1000), 250)
+              if len(clip) > target_ms and target_ms > 250:
+                  ratio = min(len(clip) / target_ms, 1.35)
+                  fit_file = f"work/chunks/{idx}_fit.wav"
+                  subprocess.run(
+                      ["ffmpeg", "-y", "-loglevel", "error", "-i", wav_file, "-filter:a", f"atempo={ratio:.2f}", fit_file],
+                      check=True
+                  )
+                  clip = AudioSegment.from_wav(fit_file)
+              return int(start_s * 1000), clip
 
           async def main():
-              os.makedirs("work/chunks", exist_ok=True)
-              for i, seg in enumerate(segments):
-                  raw_text = seg.text.strip()
-                  if not raw_text:
-                      continue
-                  ar_text = translator.translate(raw_text)
-                  mp3_path = f"work/chunks/{i}.mp3"
-                  wav_path = f"work/chunks/{i}.wav"
-                  await synth(ar_text, mp3_path)
-
-                  subprocess.run(["ffmpeg", "-y", "-i", mp3_path, "-ar", "44100", "-ac", "2", wav_path],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                  clip = AudioSegment.from_wav(wav_path)
-                  target_ms = max(int((seg.end - seg.start) * 1000), 200)
-
-                  # تسريع خفيف تلقائي إذا كانت الجملة العربية أطول من المشهد
-                  if len(clip) > target_ms:
-                      ratio = min(len(clip) / target_ms, 1.35)
-                      adj_wav = f"work/chunks/{i}_adj.wav"
-                      subprocess.run(["ffmpeg", "-y", "-i", wav_path, "-filter:a", f"atempo={ratio:.2f}", adj_wav],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                      clip = AudioSegment.from_wav(adj_wav)
-
-                  start_ms = int(seg.start * 1000)
+              bg = AudioSegment.from_wav("work/in/bg.wav")
+              dub_track = AudioSegment.silent(duration=len(bg), frame_rate=44100)
+              tasks = [synth_one(i, st, en, txt) for i, st, en, txt in translated]
+              results = await asyncio.gather(*tasks)
+              for start_ms, clip in results:
                   dub_track = dub_track.overlay(clip, position=start_ms)
-
-              final_audio = bg.overlay(dub_track)
-              final_audio.export("work/out/dubbed_audio.wav", format="wav")
+              final_mix = bg.overlay(dub_track)
+              final_mix.export("work/out/arabic_mix.wav", format="wav")
 
           asyncio.run(main())
           EOF
-          python3 dub.py
+          python3 run_fast.py
 
-      - name: Merge Final Dubbed Video
+      - name: Mux final video without re-encoding video stream
         run: |
-          ffmpeg -y -i work/in/source.mp4 -i work/out/dubbed_audio.wav \
+          ffmpeg -y -loglevel error -i work/in/source.mp4 -i work/out/arabic_mix.wav \
             -c:v copy -c:a aac -b:a 192k -map 0:v:0 -map 1:a:0 \
-            work/out/final_arabic_dub.mp4
+            work/out/final_dubbed.mp4
 
-      - name: Upload Dubbed Video Artifact
+      - name: Upload result
         uses: actions/upload-artifact@v4
         with:
-          name: arabic-dubbed-video-${{ github.run_number }}
-          path: work/out/final_arabic_dub.mp4
+          name: fast-arabic-dub-${{ github.run_number }}
+          path: work/out/final_dubbed.mp4
