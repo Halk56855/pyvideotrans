@@ -1,249 +1,127 @@
-name: Dub Video with pyVideoTrans (Windows)
+name: Pro Arabic Video & Song Dubbing
 
 on:
   workflow_dispatch:
     inputs:
       video_url:
-        description: 'Direct video URL (.mp4 or Release asset). Leave empty to auto-generate test video'
-        required: false
-        type: string
-      repo_video_path:
-        description: 'Optional video path inside repo (e.g., samples/input.mp4)'
-        required: false
-        type: string
-      segment_seconds:
-        description: 'Split video into parts of N seconds (0 = do not split, e.g., 180 for 3-min parts)'
+        description: "رابط الفيديو المباشر أو يوتيوب"
         required: true
-        default: '180'
-        type: string
-      part_index:
-        description: '0-based part index to process when segment_seconds > 0 (e.g., 0, 1, 2...)'
+      arabic_voice:
+        description: "الصوت العربي (مثال: ar-SA-HamedNeural أو ar-EG-SalmaNeural)"
         required: true
-        default: '0'
-        type: string
-      source_lang:
-        description: 'Source language code (e.g., en, zh-cn, ar, ja)'
+        default: "ar-SA-HamedNeural"
+      keep_original_songs:
+        description: "الإبقاء على الأغاني والموسيقى الأصلية مفصولة بـ Demucs (true/false)"
         required: true
-        default: 'en'
-        type: string
-      target_lang:
-        description: 'Target language code (e.g., ar, en)'
-        required: true
-        default: 'ar'
-        type: string
-      translate_provider:
-        description: 'Translation provider index (0 = Google Free, 1 = Microsoft Free)'
-        required: true
-        default: '1'
-        type: string
-      tts_provider:
-        description: 'TTS index (0 = Edge-TTS Free, 2 = OmniVoice, 4 = Qwen3-TTS, 7 = ChatterBox)'
-        required: true
-        default: '2'
-        type: string
-      voice_role:
-        description: 'Voice role (use "clone" for cloning TTS, or e.g. ar-SA-HamedNeural for Edge-TTS)'
-        required: true
-        default: 'clone'
-        type: string
-      bgm_volume:
-        description: 'Original audio/BGM mix volume (0.0 to 1.0, e.g., 0.25)'
-        required: true
-        default: '0.25'
-        type: string
-      subtitle_type:
-        description: 'Subtitles (0=None, 1=Hard, 2=Soft, 3=Hard Dual, 4=Soft Dual)'
-        required: true
-        default: '0'
-        type: choice
-        options:
-          - '0'
-          - '1'
-          - '2'
-          - '3'
-          - '4'
+        default: "true"
 
 jobs:
-  dubbing-windows:
-    runs-on: windows-latest
+  dub-pipeline:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
     steps:
-      - name: Checkout repository
+      - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg on Windows
-        shell: pwsh
+      - name: Install system packages
         run: |
-          winget install --id Gyan.FFmpeg -e --silent --accept-package-agreements --accept-source-agreements
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3-pip
 
-          $wingetPkgs = "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Packages"
-          foreach ($exe in @("ffmpeg.exe", "ffprobe.exe")) {
-            $binDir = Get-ChildItem -Path $wingetPkgs -Filter $exe -Recurse -ErrorAction SilentlyContinue |
-              Select-Object -First 1 -ExpandProperty DirectoryName
-            if ($binDir) {
-              "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Append
-            }
-          }
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-      - name: Verify FFmpeg and FFprobe
-        shell: pwsh
+      - name: Install AI Dubbing Stack
         run: |
-          ffmpeg -version
-          ffprobe -version
+          pip install -U pip
+          pip install yt-dlp faster-whisper edge-tts demucs deep-translator pydub soundfile torch torchaudio --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-
-      - name: Clone and setup pyVideoTrans
-        shell: pwsh
+      - name: Download Source Video
         run: |
-          git clone --depth 1 https://github.com/jianchang512/pyvideotrans.git pyvideotrans_app
-          Set-Location pyvideotrans_app
-          uv sync
+          mkdir -p work/in work/out
+          yt-dlp -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b" --merge-output-format mp4 -o "work/in/source.mp4" "${{ inputs.video_url }}"
+          ffmpeg -y -i work/in/source.mp4 -vn -acodec pcm_s16le -ar 44100 -ac 2 work/in/audio.wav
 
-      - name: Prepare, validate, and optionally segment input video
-        shell: pwsh
+      - name: Separate Vocals & Songs (Demucs)
         run: |
-          New-Item -ItemType Directory -Force -Path work_input, work_segments, work_output | Out-Null
-          $url = "${{ inputs.video_url }}"
-          $repoPath = "${{ inputs.repo_video_path }}"
+          if [ "${{ inputs.keep_original_songs }}" = "true" ]; then
+            demucs -n htdemucs --two-stems=vocals work/in/audio.wav -o work/stems
+            cp work/stems/htdemucs/audio/vocals.wav work/in/vocals.wav
+            cp work/stems/htdemucs/audio/no_vocals.wav work/in/bg_music.wav
+          else
+            cp work/in/audio.wav work/in/vocals.wav
+            ffmpeg -y -f lavfi -i anullsrc=r=44100:cl=stereo -t $(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 work/in/audio.wav) work/in/bg_music.wav
+          fi
 
-          if (-not [string]::IsNullOrWhiteSpace($url)) {
-            Write-Host "Downloading direct video file with curl..."
-            curl.exe -L -f --retry 3 `
-              -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" `
-              -o "work_input\raw_source.mp4" "$url"
-            if ($LASTEXITCODE -ne 0) {
-              Write-Error "curl failed to download the video."
-              exit 1
-            }
-          }
-          elseif (-not [string]::IsNullOrWhiteSpace($repoPath)) {
-            Write-Host "Copying video from repository..."
-            Copy-Item -Path $repoPath -Destination "work_input\raw_source.mp4" -Force
-          }
-          else {
-            Write-Host "Generating local test MP4 via FFmpeg..."
-            ffmpeg -y -f lavfi -i testsrc=duration=8:size=1280x720:rate=30 -f lavfi -i sine=frequency=1000:duration=8 -c:v libx264 -pix_fmt yuv420p -c:a aac "work_input\raw_source.mp4"
-            if ($LASTEXITCODE -ne 0) {
-              Write-Error "FFmpeg failed to generate test video."
-              exit 1
-            }
-          }
-
-          if (-not (Test-Path "work_input\raw_source.mp4")) {
-            Write-Error "raw_source.mp4 was not created."
-            exit 1
-          }
-
-          $fileSize = (Get-Item "work_input\raw_source.mp4").Length
-          Write-Host "Prepared file size: $fileSize bytes"
-          if ($fileSize -lt 10240) {
-            Write-Error "File is too small ($fileSize bytes) to be a valid MP4 video."
-            exit 1
-          }
-
-          $headerBytes = [System.IO.File]::ReadAllBytes((Resolve-Path "work_input\raw_source.mp4")) | Select-Object -First 64
-          $headerText = [System.Text.Encoding]::ASCII.GetString($headerBytes)
-          if ($headerText -match "<!DOCTYPE|<html|<HTML") {
-            Write-Error "The URL returned an HTML webpage instead of a raw MP4 video file."
-            exit 1
-          }
-
-          Write-Host "Validating video file with ffprobe..."
-          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -show_entries format=duration,size -of default=nw=1 "work_input\raw_source.mp4"
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "Input file is not a valid video."
-            exit 1
-          }
-
-          $segSec = [int]"${{ inputs.segment_seconds }}"
-          $partIdx = [int]"${{ inputs.part_index }}"
-
-          if ($segSec -gt 0) {
-            Write-Host "Splitting raw_source.mp4 into $segSec-second segments..."
-            ffmpeg -y -i "work_input\raw_source.mp4" -c copy -map 0 -f segment -segment_time $segSec -reset_timestamps 1 "work_segments\part_%03d.mp4"
-            if ($LASTEXITCODE -ne 0) {
-              Write-Error "FFmpeg segment splitting failed."
-              exit 1
-            }
-
-            $parts = Get-ChildItem -Path "work_segments" -Filter "part_*.mp4" | Sort-Object Name
-            Write-Host "Total parts created: $($parts.Count)"
-            $parts | Format-Table Name, Length
-
-            if ($partIdx -lt 0 -or $partIdx -ge $parts.Count) {
-              Write-Error "Requested part_index ($partIdx) is out of range (0..$($parts.Count - 1))."
-              exit 1
-            }
-
-            $selectedPart = $parts[$partIdx]
-            Write-Host "Selected part [$partIdx]: $($selectedPart.Name)"
-            Copy-Item -Path $selectedPart.FullName -Destination "work_input\source.mp4" -Force
-          }
-          else {
-            Copy-Item -Path "work_input\raw_source.mp4" -Destination "work_input\source.mp4" -Force
-          }
-
-      - name: Run CLI dubbing pipeline
-        shell: pwsh
-        working-directory: pyvideotrans_app
+      - name: Transcribe, Translate & Generate Arabic Dub
         env:
-          PYTHONUTF8: "1"
-          PYTHONIOENCODING: "utf-8"
+          VOICE: ${{ inputs.arabic_voice }}
         run: |
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-          $absInput = (Resolve-Path "..\work_input\source.mp4").Path
-          $absOutDir = (Resolve-Path "..\work_output").Path
+          cat << 'EOF' > dub.py
+          import os, asyncio, subprocess
+          from faster_whisper import WhisperModel
+          from deep_translator import GoogleTranslator
+          import edge_tts
+          from pydub import AudioSegment
 
-          uv run cli.py `
-            --task vtv `
-            --name "$absInput" `
-            --output-dir "$absOutDir" `
-            --source_language_code "${{ inputs.source_lang }}" `
-            --target_language_code "${{ inputs.target_lang }}" `
-            --translate_type "${{ inputs.translate_provider }}" `
-            --tts_type "${{ inputs.tts_provider }}" `
-            --voice_role "${{ inputs.voice_role }}" `
-            --subtitle_type "${{ inputs.subtitle_type }}" `
-            --is_separate `
-            --voice_autorate `
-            --video_autorate `
-            --align_sub_audio
+          voice = os.environ.get("VOICE", "ar-SA-HamedNeural")
+          model = WhisperModel("large-v3-turbo", device="cpu", compute_type="int8")
+          segments, _ = model.transcribe("work/in/vocals.wav", beam_size=5, vad_filter=True)
 
-      - name: Ensure BGM is mixed and collect output files
-        shell: pwsh
+          translator = GoogleTranslator(source="auto", target="ar")
+          bg = AudioSegment.from_wav("work/in/bg_music.wav")
+          dub_track = AudioSegment.silent(duration=len(bg), frame_rate=44100)
+
+          async def synth(text, out_mp3):
+              communicate = edge_tts.Communicate(text, voice)
+              await communicate.save(out_mp3)
+
+          async def main():
+              os.makedirs("work/chunks", exist_ok=True)
+              for i, seg in enumerate(segments):
+                  raw_text = seg.text.strip()
+                  if not raw_text:
+                      continue
+                  ar_text = translator.translate(raw_text)
+                  mp3_path = f"work/chunks/{i}.mp3"
+                  wav_path = f"work/chunks/{i}.wav"
+                  await synth(ar_text, mp3_path)
+
+                  subprocess.run(["ffmpeg", "-y", "-i", mp3_path, "-ar", "44100", "-ac", "2", wav_path],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  clip = AudioSegment.from_wav(wav_path)
+                  target_ms = max(int((seg.end - seg.start) * 1000), 200)
+
+                  # تسريع خفيف تلقائي إذا كانت الجملة العربية أطول من المشهد
+                  if len(clip) > target_ms:
+                      ratio = min(len(clip) / target_ms, 1.35)
+                      adj_wav = f"work/chunks/{i}_adj.wav"
+                      subprocess.run(["ffmpeg", "-y", "-i", wav_path, "-filter:a", f"atempo={ratio:.2f}", adj_wav],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      clip = AudioSegment.from_wav(adj_wav)
+
+                  start_ms = int(seg.start * 1000)
+                  dub_track = dub_track.overlay(clip, position=start_ms)
+
+              final_audio = bg.overlay(dub_track)
+              final_audio.export("work/out/dubbed_audio.wav", format="wav")
+
+          asyncio.run(main())
+          EOF
+          python3 dub.py
+
+      - name: Merge Final Dubbed Video
         run: |
-          $outRoot = (Resolve-Path "work_output").Path
-          $srcVideo = (Resolve-Path "work_input\source.mp4").Path
-          $bgmVol = "${{ inputs.bgm_volume }}"
-          $partSuffix = "_part${{ inputs.part_index }}"
+          ffmpeg -y -i work/in/source.mp4 -i work/out/dubbed_audio.wav \
+            -c:v copy -c:a aac -b:a 192k -map 0:v:0 -map 1:a:0 \
+            work/out/final_arabic_dub.mp4
 
-          Get-ChildItem -Path "pyvideotrans_app\output", "work_input" -Recurse -File -Include *.mp4,*.srt,*.wav,*.mp3 -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -ne $srcVideo -and $_.FullName -notlike "*\raw_source.mp4" } |
-            ForEach-Object {
-              $dest = Join-Path $outRoot ($_.BaseName + $partSuffix + $_.Extension)
-              if ($_.FullName -ne $dest) {
-                Copy-Item $_.FullName -Destination $dest -Force
-              }
-            }
-
-          $dubbedVideo = Get-ChildItem -Path $outRoot -File -Filter "*.mp4" |
-            Where-Object { $_.Name -notlike "*_with_bgm.mp4" } |
-            Select-Object -First 1
-
-          if ($dubbedVideo -and ([double]$bgmVol -gt 0)) {
-            $mixedPath = Join-Path $outRoot ($dubbedVideo.BaseName + "_with_bgm.mp4")
-            Write-Host "Mixing original background audio (volume=$bgmVol) into $($dubbedVideo.Name)..."
-            ffmpeg -y -i "$($dubbedVideo.FullName)" -i "$srcVideo" `
-              -filter_complex "[0:a]volume=1.0[dub];[1:a]volume=$bgmVol[bgm];[dub][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]" `
-              -map 0:v:0 -map "[aout]" -c:v copy -c:a aac -b:a 192k "$mixedPath"
-          }
-
-          Get-ChildItem $outRoot | Format-Table Name, Length
-
-      - name: Upload dubbed video artifact
+      - name: Upload Dubbed Video Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dubbed-video-output-part-${{ inputs.part_index }}
-          path: work_output/
-          if-no-files-found: warn
+          name: arabic-dubbed-video-${{ github.run_number }}
+          path: work/out/final_arabic_dub.mp4
