@@ -104,7 +104,11 @@ jobs:
 
           seg_list = [s for s in segments if s.text.strip()]
           google_tr = GoogleTranslator(source="auto", target="ar")
-          fallback_tr = MyMemoryTranslator(source="auto", target="ar")
+
+          try:
+              fallback_tr = MyMemoryTranslator(source="en-GB", target="ar-SA")
+          except Exception:
+              fallback_tr = None
 
           def safe_translate(text: str) -> str:
               for attempt in range(5):
@@ -120,12 +124,13 @@ jobs:
                       else:
                           time.sleep(1.0)
 
-              try:
-                  res = fallback_tr.translate(text)
-                  if res:
-                      return res
-              except Exception:
-                  pass
+              if fallback_tr is not None:
+                  try:
+                      res = fallback_tr.translate(text)
+                      if res:
+                          return res
+                  except Exception:
+                      pass
 
               return text
 
